@@ -1,0 +1,6 @@
+{
+  "name": "PHONKFLOW",
+  "description": "Mobile-first Phonk music player and offline Web Audio FX studio with GitHub Actions web and Android APK build workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

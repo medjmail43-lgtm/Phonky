@@ -1,0 +1,10 @@
+{
+  "appId": "com.phonkflow.player",
+  "appName": "PHONKFLOW",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "backgroundColor": "#0B0B0D",
+    "allowMixedContent": true
+  }
+}

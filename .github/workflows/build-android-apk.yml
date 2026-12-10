@@ -30,7 +30,7 @@ jobs:
           java-version: '17'
 
       - name: Install project dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Run TypeScript check
         run: npm run lint
@@ -39,7 +39,7 @@ jobs:
         run: npm run build
 
       - name: Install Capacitor CLI & Android platform
-        run: npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
 
       - name: Add and sync Capacitor Android project
         run: |

@@ -1,10 +1,10 @@
 {
-  "appId": "com.phonkflow.player",
-  "appName": "PHONKFLOW",
+  "appId": "com.voidmusic.player",
+  "appName": "VOID MUSIC",
   "webDir": "dist",
   "bundledWebRuntime": false,
   "android": {
-    "backgroundColor": "#0B0B0D",
+    "backgroundColor": "#050505",
     "allowMixedContent": true
   }
 }

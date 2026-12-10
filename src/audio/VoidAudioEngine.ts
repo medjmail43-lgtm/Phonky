@@ -1,21 +1,39 @@
-import { AudioFxState, PhonkPattern, Track } from '../types/music';
-import { getLocalTrackBlob } from '../utils/localLibraryDb';
+import { EQ_BAND_FREQS } from '../data/presetsAndTracks';
+import { AudioSettingsState, PhonkPattern, Track } from '../types/void';
+import { getLocalTrackBlob } from '../utils/voidDb';
 
 type TimeCallback = (currentTime: number, duration: number) => void;
 type EndCallback = () => void;
 
-export class PhonkAudioEngine {
+export class VoidAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private crossfadeGain: GainNode | null = null;
   private synthBus: GainNode | null = null;
   private mediaBus: GainNode | null = null;
+
   private bassFilter: BiquadFilterNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private shaper: WaveShaperNode | null = null;
-  private dryGain: GainNode | null = null;
-  private wetGain: GainNode | null = null;
+
+  // Virtualizer (Haas micro-delay + wet stereo width)
+  private virtualizerDry: GainNode | null = null;
+  private virtualizerWet: GainNode | null = null;
+  private splitter: ChannelSplitterNode | null = null;
+  private merger: ChannelMergerNode | null = null;
+  private delayL: DelayNode | null = null;
+  private delayR: DelayNode | null = null;
+
+  // Convolver Reverb
+  private reverbDry: GainNode | null = null;
+  private reverbWet: GainNode | null = null;
   private convolver: ConvolverNode | null = null;
+
+  // Balance & Normalization Limiter & Analyser
+  private panner: StereoPannerNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private limiterBypassDry: GainNode | null = null;
+  private limiterWet: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
 
   private audioEl: HTMLAudioElement | null = null;
@@ -24,7 +42,7 @@ export class PhonkAudioEngine {
 
   private noiseBuffer: AudioBuffer | null = null;
   private currentTrack: Track | null = null;
-  private fxState: AudioFxState | null = null;
+  private audioSettings: AudioSettingsState | null = null;
 
   private isPlayingState = false;
   private synthStep = 0;
@@ -33,7 +51,7 @@ export class PhonkAudioEngine {
   private progressTimer: number | null = null;
   private synthElapsed = 0;
   private lastTickPerf = 0;
-  private volume = 0.85;
+  private volume = 0.88;
 
   private onTimeUpdate: TimeCallback | null = null;
   private onTrackEnded: EndCallback | null = null;
@@ -46,60 +64,86 @@ export class PhonkAudioEngine {
   private ensureContext() {
     if (this.ctx) return;
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx();
     this.ctx = ctx;
 
     this.synthBus = ctx.createGain();
     this.mediaBus = ctx.createGain();
+    this.crossfadeGain = ctx.createGain();
+    this.crossfadeGain.gain.value = 1.0;
+
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.volume;
 
-    // Bass Boost lowshelf
+    // 1. Bass Boost Lowshelf (85 Hz)
     this.bassFilter = ctx.createBiquadFilter();
     this.bassFilter.type = 'lowshelf';
-    this.bassFilter.frequency.value = 95;
-    this.bassFilter.gain.value = 3;
+    this.bassFilter.frequency.value = 85;
+    this.bassFilter.gain.value = 6;
 
-    // 5-band Parametric/Peaking EQ
-    const freqs = [60, 230, 910, 3600, 12000];
-    const types: BiquadFilterType[] = ['lowshelf', 'peaking', 'peaking', 'peaking', 'highshelf'];
-    this.eqFilters = freqs.map((freq, idx) => {
+    // 2. 10-Band Equalizer
+    this.eqFilters = EQ_BAND_FREQS.map((freq, idx) => {
       const f = ctx.createBiquadFilter();
-      f.type = types[idx];
+      f.type = idx === 0 ? 'lowshelf' : idx === EQ_BAND_FREQS.length - 1 ? 'highshelf' : 'peaking';
       f.frequency.value = freq;
-      f.Q.value = 1.1;
+      f.Q.value = 1.25;
       f.gain.value = 0;
       return f;
     });
 
-    // Analog tape saturation
+    // 3. Analog Saturation WaveShaper
     this.shaper = ctx.createWaveShaper();
     this.shaper.oversample = '2x';
     this.shaper.curve = this.makeSaturationCurve(0.25);
 
-    // Dry/Wet Convolver Reverb
-    this.dryGain = ctx.createGain();
-    this.wetGain = ctx.createGain();
-    this.dryGain.gain.value = 0.9;
-    this.wetGain.gain.value = 0.14;
+    // 4. Stereo Virtualizer (Haas spatial delay network)
+    this.virtualizerDry = ctx.createGain();
+    this.virtualizerWet = ctx.createGain();
+    this.virtualizerDry.gain.value = 1;
+    this.virtualizerWet.gain.value = 0.3;
+
+    this.splitter = ctx.createChannelSplitter(2);
+    this.merger = ctx.createChannelMerger(2);
+    this.delayL = ctx.createDelay(0.05);
+    this.delayR = ctx.createDelay(0.05);
+    this.delayL.delayTime.value = 0.004;
+    this.delayR.delayTime.value = 0.013;
+
+    // 5. Convolver Reverb
+    this.reverbDry = ctx.createGain();
+    this.reverbWet = ctx.createGain();
+    this.reverbDry.gain.value = 0.9;
+    this.reverbWet.gain.value = 0.16;
 
     this.convolver = ctx.createConvolver();
-    this.convolver.buffer = this.createReverbImpulse(ctx, 2.3, 2.8);
+    this.convolver.buffer = this.createReverbImpulse(ctx, 2.2, 2.7);
 
-    // Output limiter + analyser
+    // 6. Stereo Panner (Balance)
+    this.panner = ctx.createStereoPanner();
+    this.panner.pan.value = 0;
+
+    // 7. Volume Normalization / Limiter
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -8;
-    this.compressor.knee.value = 10;
+    this.compressor.threshold.value = -10;
+    this.compressor.knee.value = 12;
     this.compressor.ratio.value = 6;
     this.compressor.attack.value = 0.003;
-    this.compressor.release.value = 0.18;
+    this.compressor.release.value = 0.2;
 
+    this.limiterWet = ctx.createGain();
+    this.limiterBypassDry = ctx.createGain();
+    this.limiterWet.gain.value = 1;
+    this.limiterBypassDry.gain.value = 0;
+
+    // 8. Real-time Analyser
     this.analyser = ctx.createAnalyser();
-    this.analyser.fftSize = 128;
+    this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.78;
 
-    // Wire signal graph
+    // Signal Routing Graph
     this.synthBus.connect(this.bassFilter);
     this.mediaBus.connect(this.bassFilter);
 
@@ -110,18 +154,43 @@ export class PhonkAudioEngine {
     }
     chain.connect(this.shaper);
 
-    this.shaper.connect(this.dryGain);
-    this.shaper.connect(this.convolver);
-    this.convolver.connect(this.wetGain);
+    // Virtualizer parallel path
+    this.shaper.connect(this.virtualizerDry);
+    this.shaper.connect(this.splitter);
+    this.splitter.connect(this.delayL, 0);
+    this.splitter.connect(this.delayR, 1);
+    this.delayL.connect(this.merger, 0, 1);
+    this.delayR.connect(this.merger, 0, 0);
+    this.merger.connect(this.virtualizerWet);
 
-    this.dryGain.connect(this.compressor);
-    this.wetGain.connect(this.compressor);
+    const postVirt = ctx.createGain();
+    this.virtualizerDry.connect(postVirt);
+    this.virtualizerWet.connect(postVirt);
 
-    this.compressor.connect(this.masterGain);
+    // Reverb parallel path
+    postVirt.connect(this.reverbDry);
+    postVirt.connect(this.convolver);
+    this.convolver.connect(this.reverbWet);
+
+    const postVerb = ctx.createGain();
+    this.reverbDry.connect(postVerb);
+    this.reverbWet.connect(postVerb);
+
+    // Panner -> Limiter -> Crossfade -> Master -> Analyser -> Destination
+    postVerb.connect(this.panner);
+
+    this.panner.connect(this.compressor);
+    this.compressor.connect(this.limiterWet);
+    this.panner.connect(this.limiterBypassDry);
+
+    this.limiterWet.connect(this.crossfadeGain);
+    this.limiterBypassDry.connect(this.crossfadeGain);
+
+    this.crossfadeGain.connect(this.masterGain);
     this.masterGain.connect(this.analyser);
     this.analyser.connect(ctx.destination);
 
-    // Pre-generate crisp noise buffer for snares/hats
+    // Generate crisp noise buffer
     const noiseLen = ctx.sampleRate * 1.0;
     this.noiseBuffer = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
     const data = this.noiseBuffer.getChannelData(0);
@@ -129,21 +198,19 @@ export class PhonkAudioEngine {
       data[i] = Math.random() * 2 - 1;
     }
 
-    // Create HTMLAudioElement for local phone audio files
+    // HTMLAudioElement for local files
     const audioEl = new Audio();
     audioEl.crossOrigin = 'anonymous';
-    // Allow pitch shifting naturally when Slowed/Speed Up is active
-    (audioEl as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = false;
-    (audioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = false;
-
     audioEl.addEventListener('ended', () => {
       this.isPlayingState = false;
       this.onTrackEnded?.();
     });
-
     audioEl.addEventListener('timeupdate', () => {
       if (this.currentTrack?.isLocal && this.audioEl) {
-        this.onTimeUpdate?.(this.audioEl.currentTime, this.audioEl.duration || this.currentTrack.duration);
+        this.onTimeUpdate?.(
+          this.audioEl.currentTime,
+          this.audioEl.duration || this.currentTrack.duration
+        );
       }
     });
 
@@ -151,13 +218,13 @@ export class PhonkAudioEngine {
     this.mediaSource.connect(this.mediaBus);
     this.audioEl = audioEl;
 
-    if (this.fxState) {
-      this.applyFx(this.fxState);
+    if (this.audioSettings) {
+      this.applySettings(this.audioSettings);
     }
   }
 
   private makeSaturationCurve(amount: number): Float32Array<ArrayBuffer> {
-    const k = Math.max(0.05, amount) * 35;
+    const k = Math.max(0.02, amount) * 38;
     const samples = 2048;
     const buffer = new ArrayBuffer(samples * 4);
     const curve = new Float32Array(buffer);
@@ -182,30 +249,56 @@ export class PhonkAudioEngine {
     return impulse;
   }
 
-  public applyFx(fx: AudioFxState) {
-    this.fxState = fx;
+  public applySettings(s: AudioSettingsState) {
+    this.audioSettings = s;
     if (!this.ctx) return;
 
     const now = this.ctx.currentTime;
     if (this.bassFilter) {
-      this.bassFilter.gain.setTargetAtTime(fx.bassBoost, now, 0.03);
+      const bassGain = s.bassBoostEnabled ? s.bassBoost : 0;
+      this.bassFilter.gain.setTargetAtTime(bassGain, now, 0.03);
     }
-    if (this.eqFilters.length === 5) {
-      const values = [fx.eq.sub, fx.eq.lowMid, fx.eq.mid, fx.eq.presence, fx.eq.air];
+
+    if (this.eqFilters.length === 10) {
       this.eqFilters.forEach((f, idx) => {
-        f.gain.setTargetAtTime(values[idx], now, 0.03);
+        const val = s.eqEnabled ? s.eqBands[idx] ?? 0 : 0;
+        f.gain.setTargetAtTime(val, now, 0.03);
       });
     }
+
     if (this.shaper) {
-      this.shaper.curve = this.makeSaturationCurve(fx.saturation);
+      this.shaper.curve = this.makeSaturationCurve(s.saturation);
     }
-    if (this.dryGain && this.wetGain) {
-      const wet = Math.min(0.85, Math.max(0, fx.reverbMix));
-      this.wetGain.gain.setTargetAtTime(wet, now, 0.04);
-      this.dryGain.gain.setTargetAtTime(1 - wet * 0.35, now, 0.04);
+
+    if (this.virtualizerDry && this.virtualizerWet) {
+      const virt = s.virtualizerEnabled ? Math.min(0.8, Math.max(0, s.virtualizer)) : 0;
+      this.virtualizerWet.gain.setTargetAtTime(virt * 0.65, now, 0.03);
+      this.virtualizerDry.gain.setTargetAtTime(1 - virt * 0.25, now, 0.03);
     }
+
+    if (this.reverbDry && this.reverbWet) {
+      const wet = Math.min(0.85, Math.max(0, s.reverbMix));
+      this.reverbWet.gain.setTargetAtTime(wet, now, 0.04);
+      this.reverbDry.gain.setTargetAtTime(1 - wet * 0.3, now, 0.04);
+    }
+
+    if (this.panner) {
+      this.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, s.balance)), now, 0.02);
+    }
+
+    if (this.limiterWet && this.limiterBypassDry) {
+      this.limiterWet.gain.setTargetAtTime(s.normalizeVolume ? 1 : 0, now, 0.03);
+      this.limiterBypassDry.gain.setTargetAtTime(s.normalizeVolume ? 0 : 1, now, 0.03);
+    }
+
     if (this.audioEl) {
-      this.audioEl.playbackRate = fx.speed;
+      this.audioEl.playbackRate = s.speed;
+      const elWithPitch = this.audioEl as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+      };
+      elWithPitch.preservesPitch = s.preservePitch;
+      elWithPitch.webkitPreservesPitch = s.preservePitch;
     }
   }
 
@@ -222,12 +315,25 @@ export class PhonkAudioEngine {
     return true;
   }
 
+  public getTimeDomainData(outArray: Uint8Array<ArrayBuffer>): boolean {
+    if (!this.analyser) return false;
+    this.analyser.getByteTimeDomainData(outArray);
+    return true;
+  }
+
   public async loadAndPlay(track: Track, startAt = 0): Promise<void> {
     this.ensureContext();
     if (!this.ctx) return;
-
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
+    }
+
+    const fadeSec = this.audioSettings?.crossfadeSeconds ?? 0;
+    if (this.crossfadeGain && fadeSec > 0.2) {
+      const now = this.ctx.currentTime;
+      this.crossfadeGain.gain.cancelScheduledValues(now);
+      this.crossfadeGain.gain.setValueAtTime(0.05, now);
+      this.crossfadeGain.gain.linearRampToValueAtTime(1.0, now + Math.min(fadeSec, 2.5));
     }
 
     this.stopInternal();
@@ -235,21 +341,26 @@ export class PhonkAudioEngine {
 
     if (track.isLocal) {
       const blob = await getLocalTrackBlob(track.id);
-      if (!blob || !this.audioEl) {
-        return;
-      }
+      if (!blob || !this.audioEl) return;
       if (this.activeObjectUrl) {
         URL.revokeObjectURL(this.activeObjectUrl);
       }
       this.activeObjectUrl = URL.createObjectURL(blob);
       this.audioEl.src = this.activeObjectUrl;
-      this.audioEl.playbackRate = this.fxState?.speed ?? 1.0;
+      this.audioEl.playbackRate = this.audioSettings?.speed ?? 1.0;
+      const elWithPitch = this.audioEl as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+      };
+      const preserve = this.audioSettings?.preservePitch ?? false;
+      elWithPitch.preservesPitch = preserve;
+      elWithPitch.webkitPreservesPitch = preserve;
       this.audioEl.currentTime = startAt;
       await this.audioEl.play();
       this.isPlayingState = true;
     } else {
       this.synthElapsed = startAt;
-      this.synthStep = Math.floor((startAt * ((track.pattern?.bpm || 140) / 60) * 4)) % 16;
+      this.synthStep = Math.floor(startAt * ((track.pattern?.bpm || 140) / 60) * 4) % 16;
       this.startSynthLoop();
       this.isPlayingState = true;
     }
@@ -258,7 +369,6 @@ export class PhonkAudioEngine {
   public async togglePlayPause(track: Track): Promise<boolean> {
     this.ensureContext();
     if (!this.ctx) return false;
-
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
@@ -309,7 +419,8 @@ export class PhonkAudioEngine {
       this.audioEl.currentTime = clamped;
     } else {
       this.synthElapsed = clamped;
-      this.synthStep = Math.floor(clamped * ((this.currentTrack.pattern?.bpm || 140) / 60) * 4) % 16;
+      this.synthStep =
+        Math.floor(clamped * ((this.currentTrack.pattern?.bpm || 140) / 60) * 4) % 16;
       this.onTimeUpdate?.(this.synthElapsed, this.currentTrack.duration);
     }
   }
@@ -341,9 +452,9 @@ export class PhonkAudioEngine {
 
     this.schedulerTimer = window.setInterval(() => {
       if (!this.ctx || !this.currentTrack?.pattern || !this.isPlayingState) return;
-      const speed = this.fxState?.speed ?? 1.0;
+      const speed = this.audioSettings?.speed ?? 1.0;
       const effectiveBpm = this.currentTrack.pattern.bpm * speed;
-      const stepDuration = 60 / effectiveBpm / 4; // 16th note
+      const stepDuration = 60 / effectiveBpm / 4;
 
       while (this.nextNoteTime < this.ctx.currentTime + 0.11) {
         this.scheduleStep(this.currentTrack.pattern, this.synthStep, this.nextNoteTime, speed);
@@ -357,7 +468,7 @@ export class PhonkAudioEngine {
       const now = performance.now();
       const dt = (now - this.lastTickPerf) / 1000;
       this.lastTickPerf = now;
-      const speed = this.fxState?.speed ?? 1.0;
+      const speed = this.audioSettings?.speed ?? 1.0;
       this.synthElapsed += dt * speed;
 
       if (this.synthElapsed >= this.currentTrack.duration) {
@@ -374,15 +485,12 @@ export class PhonkAudioEngine {
 
   private scheduleStep(pattern: PhonkPattern, step: number, time: number, speed: number) {
     if (!this.ctx || !this.synthBus) return;
-    // Pitch shift subtly tracks speed for authentic Slowed+Reverb / SpeedUp feel
-    const pitchFactor = Math.pow(speed, 0.72);
+    const preserve = this.audioSettings?.preservePitch ?? false;
+    const pitchFactor = preserve ? 1.0 : Math.pow(speed, 0.72);
 
-    const kick = pattern.kickSteps[step];
-    if (kick) this.triggerKick(time, pitchFactor);
-
+    if (pattern.kickSteps[step]) this.triggerKick(time, pitchFactor);
     const snare = pattern.snareSteps[step];
     if (snare) this.triggerSnare(time, snare === 2);
-
     const hat = pattern.hatSteps[step];
     if (hat) {
       if (hat === 2) {
@@ -393,16 +501,11 @@ export class PhonkAudioEngine {
         this.triggerHat(time, hat === 3, 0.24);
       }
     }
-
     const bassFreq = pattern.bassSteps[step];
-    if (bassFreq > 0) {
-      this.trigger808Bass(time, bassFreq * pitchFactor, pattern.drive);
-    }
-
+    if (bassFreq > 0) this.trigger808Bass(time, bassFreq * pitchFactor, pattern.drive);
     const cowbellFreq = pattern.cowbellSteps[step];
-    if (cowbellFreq > 0) {
+    if (cowbellFreq > 0)
       this.triggerCowbell(time, cowbellFreq * pitchFactor, pattern.cowbellTone);
-    }
   }
 
   private triggerKick(time: number, pitchFactor: number) {
@@ -412,10 +515,8 @@ export class PhonkAudioEngine {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(145 * pitchFactor, time);
     osc.frequency.exponentialRampToValueAtTime(42 * pitchFactor, time + 0.11);
-
     gain.gain.setValueAtTime(0.95, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.28);
-
     osc.connect(gain);
     gain.connect(this.synthBus);
     osc.start(time);
@@ -435,7 +536,6 @@ export class PhonkAudioEngine {
 
     sub.type = 'sine';
     sub.frequency.setValueAtTime(freq, time);
-
     clip.curve = this.makeSaturationCurve(drive);
 
     gain.gain.setValueAtTime(0.001, time);
@@ -446,7 +546,6 @@ export class PhonkAudioEngine {
     sub.connect(clip);
     clip.connect(gain);
     gain.connect(this.synthBus);
-
     osc.start(time);
     sub.start(time);
     osc.stop(time + 0.5);
@@ -478,7 +577,6 @@ export class PhonkAudioEngine {
     osc2.connect(bp);
     bp.connect(gain);
     gain.connect(this.synthBus);
-
     osc1.start(time);
     osc2.start(time);
     osc1.stop(time + 0.27);
@@ -487,7 +585,6 @@ export class PhonkAudioEngine {
 
   private triggerSnare(time: number, layeredClap: boolean) {
     if (!this.ctx || !this.synthBus || !this.noiseBuffer) return;
-
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const hp = this.ctx.createBiquadFilter();
@@ -504,7 +601,6 @@ export class PhonkAudioEngine {
     noise.start(time);
     noise.stop(time + 0.2);
 
-    // Body punch
     const body = this.ctx.createOscillator();
     const bGain = this.ctx.createGain();
     body.type = 'triangle';

@@ -51,6 +51,31 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Configure Android audio & media permissions
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            node -e '
+              const fs = require("fs");
+              const p = "android/app/src/main/AndroidManifest.xml";
+              let xml = fs.readFileSync(p, "utf8");
+              const perms = [
+                "android.permission.READ_MEDIA_AUDIO",
+                "android.permission.READ_EXTERNAL_STORAGE",
+                "android.permission.FOREGROUND_SERVICE",
+                "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+                "android.permission.WAKE_LOCK",
+                "android.permission.MODIFY_AUDIO_SETTINGS"
+              ];
+              for (const perm of perms) {
+                if (!xml.includes(perm)) {
+                  xml = xml.replace("<application", `<uses-permission android:name="${perm}" />\n    <application`);
+                }
+              }
+              fs.writeFileSync(p, xml);
+            '
+          fi
+
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
@@ -59,13 +84,13 @@ jobs:
         run: ./gradlew assembleDebug
 
       - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk PHONKFLOW.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk VOID_MUSIC.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: phonkflow-android-apk
-          path: PHONKFLOW.apk
+          name: void-music-android-apk
+          path: VOID_MUSIC.apk
           retention-days: 30
 
       - name: Publish direct APK to GitHub Releases
@@ -74,7 +99,7 @@ jobs:
         run: |
           TAG="apk-latest"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" PHONKFLOW.apk --clobber
+            gh release upload "$TAG" VOID_MUSIC.apk --clobber
           else
-            gh release create "$TAG" PHONKFLOW.apk --title "PHONKFLOW Android APK" --notes "تم البناء تلقائياً من GitHub Actions"
+            gh release create "$TAG" VOID_MUSIC.apk --title "VOID MUSIC Android APK" --notes "Automated Android APK build from GitHub Actions"
           fi

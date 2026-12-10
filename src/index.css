@@ -3,23 +3,75 @@
 
 @layer base {
   :root {
+    --void-bg: #050505;
+    --void-surface: #121212;
+    --void-surface-2: #1c1c1c;
+    --void-accent: #a855f7;
+    --void-accent-2: #ff3155;
+    --void-text: #ffffff;
+    --void-muted: #a1a1aa;
+    --void-border: rgba(255, 255, 255, 0.08);
+    --void-glow: rgba(168, 85, 247, 0.28);
     color-scheme: dark;
   }
 
   body {
-    font-family: "Readex Pro", system-ui, -apple-system, sans-serif;
-    background-color: #0b0b0d;
-    color: #f4f4f5;
+    font-family: "Readex Pro", "Outfit", system-ui, -apple-system, sans-serif;
+    background-color: var(--void-bg);
+    color: var(--void-text);
     overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
 
   .font-display {
-    font-family: "Oswald", "Readex Pro", sans-serif;
+    font-family: "Outfit", "Readex Pro", sans-serif;
   }
 
   .font-mono {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
   }
+}
+
+/* Custom sleek range sliders bound to active theme accent */
+input[type="range"].void-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+input[type="range"].void-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--void-accent);
+  border: 2px solid var(--void-text);
+  cursor: pointer;
+}
+
+/* Subtle vinyl spin keyframe */
+@keyframes voidSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-vinyl-spin {
+  animation: voidSpin 10s linear infinite;
+}
+
+/* Scrollbar polish */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

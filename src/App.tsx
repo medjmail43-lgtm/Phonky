@@ -1,25 +1,70 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Disc3, FolderPlus, GitBranch, ListMusic, SlidersHorizontal } from 'lucide-react';
-import { PhonkAudioEngine } from './audio/PhonkAudioEngine';
-import { BuildGuideView } from './components/BuildGuideView';
-import { FxStudioView } from './components/FxStudioView';
+import {
+  Disc3,
+  FolderSearch,
+  Home,
+  Library,
+  ListMusic,
+  Pause,
+  Play,
+  Search,
+  Settings,
+  SkipForward,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { VoidAudioEngine } from './audio/VoidAudioEngine';
+import { EqualizerModal } from './components/EqualizerModal';
+import { FullPlayerModal } from './components/FullPlayerModal';
+import { HomeView } from './components/HomeView';
 import { LibraryView } from './components/LibraryView';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PlayerView } from './components/PlayerView';
-import { PWAInstallButton } from './components/PWAInstallButton';
-import { BUILT_IN_PHONK_TRACKS, DEFAULT_FX_STATE, FX_PRESETS } from './data/builtInTracks';
-import { AppTab, AudioFxState, EqBands, FxPresetId, RepeatMode, Track } from './types/music';
+import { PlaylistsView } from './components/PlaylistsView';
+import { SearchView } from './components/SearchView';
+import { SettingsView } from './components/SettingsView';
+import { BUILT_IN_STUDIO_TRACKS } from './data/presetsAndTracks';
+import { useI18n } from './i18n/I18nContext';
+import { useTheme } from './theme/ThemeContext';
+import { hexToRgba } from './theme/themes';
+import {
+  AppSettings,
+  AudioSettingsState,
+  EqualizerPreset,
+  LibrarySortBy,
+  LibrarySubTab,
+  NavTab,
+  PlayerLayoutId,
+  Playlist,
+  RepeatMode,
+  Track,
+} from './types/void';
 import {
   deleteLocalTrack,
-  loadFavoriteIds,
+  exportFullBackupJson,
+  importFullBackupJson,
+  importLocalAudioFiles,
+  loadAppSettings,
+  loadAudioSettings,
+  loadCustomPresets,
+  loadDeletedPlaylists,
+  loadFavorites,
+  loadLastTrackId,
   loadLocalTracks,
-  loadSavedFx,
-  saveFavoriteIds,
-  saveFxState,
-  saveLocalTrack,
-} from './utils/localLibraryDb';
-
-const FALLBACK_COVERS = BUILT_IN_PHONK_TRACKS.map((t) => t.coverUrl);
+  loadPlaylists,
+  loadPlayStats,
+  loadSearchHistory,
+  loadTrackMetaOverrides,
+  saveAppSettings,
+  saveAudioSettings,
+  saveCustomPresets,
+  saveDeletedPlaylists,
+  saveFavorites,
+  saveLastTrackId,
+  savePlaylists,
+  savePlayStats,
+  saveSearchHistory,
+  saveTrackMetaOverrides,
+  updateLocalTrackRecord,
+} from './utils/voidDb';
 
 async function probeAudioDuration(file: File): Promise<number> {
   return new Promise((resolve) => {
@@ -40,50 +85,96 @@ async function probeAudioDuration(file: File): Promise<number> {
 }
 
 export default function App() {
-  const engineRef = useRef<PhonkAudioEngine | null>(null);
-  const headerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const { t } = useI18n();
+  const { activeTheme, config: themeConfig } = useTheme();
 
-  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavoriteIds());
+  const engineRef = useRef<VoidAudioEngine | null>(null);
+  const filePickerRef = useRef<HTMLInputElement | null>(null);
+  const folderPickerRef = useRef<HTMLInputElement | null>(null);
+
+  // Navigation & Modals
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('songs');
+  const [libraryGroupFilter, setLibraryGroupFilter] = useState<string | null>(null);
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
+  const [fullPlayerOpen, setFullPlayerOpen] = useState(false);
+  const [equalizerOpen, setEqualizerOpen] = useState(false);
+
+  // Persistent Data State
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
-  const [fx, setFx] = useState<AudioFxState>(() => loadSavedFx());
+  const [favorites, setFavorites] = useState<string[]>(() => loadFavorites());
+  const [playlists, setPlaylists] = useState<Playlist[]>(() => loadPlaylists());
+  const [deletedPlaylists, setDeletedPlaylists] = useState<Playlist[]>(() => loadDeletedPlaylists());
+  const [audioSettings, setAudioSettings] = useState<AudioSettingsState>(() => loadAudioSettings());
+  const [customPresets, setCustomPresets] = useState<EqualizerPreset[]>(() => loadCustomPresets());
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => loadAppSettings());
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory());
+  const [metaOverrides, setMetaOverrides] = useState(() => loadTrackMetaOverrides());
+  const [playStats, setPlayStats] = useState(() => loadPlayStats());
 
-  const [activeTab, setActiveTab] = useState<AppTab>('player');
-  const [desktopRightTab, setDesktopRightTab] = useState<'library' | 'fx' | 'build'>('library');
-
-  const [currentTrackId, setCurrentTrackId] = useState<string>(BUILT_IN_PHONK_TRACKS[0].id);
+  // Playback State
+  const [currentTrackId, setCurrentTrackId] = useState<string>(() =>
+    appSettings.resumePlayback ? loadLastTrackId() : BUILT_IN_STUDIO_TRACKS[0].id
+  );
+  const [queueIds, setQueueIds] = useState<string[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(BUILT_IN_PHONK_TRACKS[0].duration);
-  const [volume, setVolume] = useState(0.85);
+  const [duration, setDuration] = useState(BUILT_IN_STUDIO_TRACKS[0].duration);
+  const [volume, setVolume] = useState(0.88);
   const [isShuffle, setIsShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
 
-  // Merge built-in and local tracks with favorite status
+  // Scanning & Sleep Timer
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanStatusText, setScanStatusText] = useState<string | null>(null);
+  const [sleepSecondsLeft, setSleepSecondsLeft] = useState<number | null>(null);
+  const [sleepEndOfTrack, setSleepEndOfTrack] = useState(false);
+
+  // Merged Tracks with Favorites, Play Stats, and Metadata Overrides
   const tracks = useMemo<Track[]>(() => {
-    const favSet = new Set(favoriteIds);
-    return [...localTracks, ...BUILT_IN_PHONK_TRACKS].map((t) => ({
-      ...t,
-      isFavorite: favSet.has(t.id),
-    }));
-  }, [localTracks, favoriteIds]);
+    const favSet = new Set(favorites);
+    return [...localTracks, ...BUILT_IN_STUDIO_TRACKS].map((tr) => {
+      const ov = metaOverrides[tr.id];
+      const st = playStats[tr.id];
+      return {
+        ...tr,
+        title: ov?.title ?? tr.title,
+        artist: ov?.artist ?? tr.artist,
+        album: ov?.album ?? tr.album,
+        genre: ov?.genre ?? tr.genre,
+        lyrics: ov?.lyrics ?? tr.lyrics,
+        coverUrl: ov?.coverUrl ?? tr.coverUrl,
+        isFavorite: favSet.has(tr.id),
+        playCount: st?.playCount ?? tr.playCount,
+        lastPlayedAt: st?.lastPlayedAt ?? tr.lastPlayedAt,
+      };
+    });
+  }, [localTracks, favorites, metaOverrides, playStats]);
 
-  const currentTrack = useMemo(() => {
-    return tracks.find((t) => t.id === currentTrackId) ?? tracks[0];
-  }, [tracks, currentTrackId]);
+  const currentTrack = useMemo(
+    () => tracks.find((tr) => tr.id === currentTrackId) ?? tracks[0],
+    [tracks, currentTrackId]
+  );
 
-  // Load saved local phone audio files from IndexedDB
+  const queueTracks = useMemo(() => {
+    const map = new Map(tracks.map((tr) => [tr.id, tr]));
+    const activeIds = queueIds.length > 0 ? queueIds : tracks.map((tr) => tr.id);
+    return activeIds.map((id) => map.get(id)).filter((x): x is Track => !!x);
+  }, [tracks, queueIds]);
+
+  // Initial Load of IndexedDB Local Audio Files
   useEffect(() => {
-    void loadLocalTracks(FALLBACK_COVERS).then((loaded) => {
+    void loadLocalTracks().then((loaded) => {
       if (loaded.length > 0) {
         setLocalTracks(loaded);
       }
     });
   }, []);
 
-  // Initialize audio engine once
+  // Initialize VoidAudioEngine once
   useEffect(() => {
-    const engine = new PhonkAudioEngine();
-    engine.applyFx(fx);
+    const engine = new VoidAudioEngine();
+    engine.applySettings(audioSettings);
     engine.setVolume(volume);
     engineRef.current = engine;
 
@@ -94,74 +185,132 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync FX changes to audio engine and localStorage
+  // Sync AudioSettings & Persistence
   useEffect(() => {
-    engineRef.current?.applyFx(fx);
-    saveFxState(fx);
-  }, [fx]);
+    engineRef.current?.applySettings(audioSettings);
+    saveAudioSettings(audioSettings);
+  }, [audioSettings]);
 
-  // Sync volume changes
   useEffect(() => {
     engineRef.current?.setVolume(volume);
   }, [volume]);
 
-  const playTrackById = useCallback(
+  useEffect(() => {
+    saveAppSettings(appSettings);
+  }, [appSettings]);
+
+  useEffect(() => {
+    saveLastTrackId(currentTrack.id);
+  }, [currentTrack.id]);
+
+  // Sleep Timer Countdown
+  useEffect(() => {
+    if (sleepSecondsLeft === null) return;
+    const id = window.setInterval(() => {
+      setSleepSecondsLeft((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          engineRef.current?.pause();
+          setIsPlaying(false);
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepSecondsLeft]);
+
+  // Headphone / Audio Device Disconnect Handling
+  useEffect(() => {
+    if (!appSettings.pauseOnDisconnect || !navigator.mediaDevices) return;
+    const handleDeviceChange = () => {
+      if (isPlaying) {
+        engineRef.current?.pause();
+        setIsPlaying(false);
+      }
+    };
+    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+  }, [appSettings.pauseOnDisconnect, isPlaying]);
+
+  const recordPlay = useCallback((trackId: string) => {
+    setPlayStats((prev) => {
+      const cur = prev[trackId] ?? { playCount: 0, lastPlayedAt: 0 };
+      const next = {
+        ...prev,
+        [trackId]: { playCount: cur.playCount + 1, lastPlayedAt: Date.now() },
+      };
+      savePlayStats(next);
+      return next;
+    });
+  }, []);
+
+  const playTrack = useCallback(
     async (track: Track) => {
       setCurrentTrackId(track.id);
       setCurrentTime(0);
       setDuration(track.duration);
       await engineRef.current?.loadAndPlay(track, 0);
       setIsPlaying(true);
+      recordPlay(track.id);
     },
-    []
+    [recordPlay]
   );
 
   const handleNext = useCallback(() => {
-    if (tracks.length === 0) return;
-    if (isShuffle && tracks.length > 1) {
-      const candidates = tracks.filter((t) => t.id !== currentTrack.id);
+    const activeList = queueTracks.length > 0 ? queueTracks : tracks;
+    if (activeList.length === 0) return;
+
+    if (isShuffle && activeList.length > 1) {
+      const candidates = activeList.filter((tr) => tr.id !== currentTrack.id);
       const next = candidates[Math.floor(Math.random() * candidates.length)];
-      void playTrackById(next);
+      void playTrack(next);
       return;
     }
-    const idx = tracks.findIndex((t) => t.id === currentTrack.id);
-    const nextIdx = (idx + 1) % tracks.length;
-    void playTrackById(tracks[nextIdx]);
-  }, [tracks, currentTrack.id, isShuffle, playTrackById]);
+
+    const idx = activeList.findIndex((tr) => tr.id === currentTrack.id);
+    const nextIdx = (idx + 1) % activeList.length;
+    void playTrack(activeList[nextIdx]);
+  }, [queueTracks, tracks, isShuffle, currentTrack.id, playTrack]);
 
   const handlePrev = useCallback(() => {
-    if (tracks.length === 0) return;
+    const activeList = queueTracks.length > 0 ? queueTracks : tracks;
+    if (activeList.length === 0) return;
     if (currentTime > 4) {
       engineRef.current?.seek(0);
       setCurrentTime(0);
       return;
     }
-    const idx = tracks.findIndex((t) => t.id === currentTrack.id);
-    const prevIdx = (idx - 1 + tracks.length) % tracks.length;
-    void playTrackById(tracks[prevIdx]);
-  }, [tracks, currentTrack.id, currentTime, playTrackById]);
+    const idx = activeList.findIndex((tr) => tr.id === currentTrack.id);
+    const prevIdx = (idx - 1 + activeList.length) % activeList.length;
+    void playTrack(activeList[prevIdx]);
+  }, [queueTracks, tracks, currentTime, currentTrack.id, playTrack]);
 
-  // Bind audio engine callbacks
+  // Audio Engine Time & End Callbacks
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
-
     engine.setCallbacks(
       (cur, dur) => {
         setCurrentTime(cur);
         if (dur > 0) setDuration(dur);
       },
       () => {
+        if (sleepEndOfTrack) {
+          setSleepEndOfTrack(false);
+          setIsPlaying(false);
+          return;
+        }
         if (repeatMode === 'one') {
-          void playTrackById(currentTrack);
-        } else if (repeatMode === 'all' || tracks.length > 1) {
+          void playTrack(currentTrack);
+        } else if (repeatMode === 'all' || queueTracks.length > 1) {
           handleNext();
         } else {
           setIsPlaying(false);
         }
       }
     );
-  }, [repeatMode, currentTrack, tracks.length, playTrackById, handleNext]);
+  }, [repeatMode, sleepEndOfTrack, currentTrack, queueTracks.length, playTrack, handleNext]);
 
   const handleTogglePlay = useCallback(async () => {
     if (!engineRef.current) return;
@@ -169,21 +318,20 @@ export default function App() {
     setIsPlaying(playing);
   }, [currentTrack]);
 
-  // Android / iOS Lock Screen MediaSession Integration
+  // MediaSession API (Notification + Lockscreen + Bluetooth Controls)
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
         artist: currentTrack.artist,
-        album: `PHONKFLOW · ${currentTrack.style}`,
+        album: currentTrack.album,
         artwork: [
           { src: currentTrack.coverUrl, sizes: '512x512', type: 'image/jpeg' },
           { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
         ],
       });
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-
       navigator.mediaSession.setActionHandler('play', () => void handleTogglePlay());
       navigator.mediaSession.setActionHandler('pause', () => void handleTogglePlay());
       navigator.mediaSession.setActionHandler('previoustrack', () => handlePrev());
@@ -195,344 +343,643 @@ export default function App() {
         }
       });
     } catch {
-      // Ignore MediaSession errors on unsupported environments
+      // Ignore MediaSession errors
     }
   }, [currentTrack, isPlaying, handleTogglePlay, handlePrev, handleNext]);
 
+  // Local Audio File / Folder Scanner
+  const handleScanFiles = async (files: FileList) => {
+    setIsScanning(true);
+    setScanStatusText(null);
+    try {
+      const result = await importLocalAudioFiles(
+        files,
+        appSettings.minTrackDurationSec,
+        appSettings.excludedFolders,
+        probeAudioDuration
+      );
+      if (result.imported.length > 0) {
+        setLocalTracks((prev) => [...result.imported, ...prev]);
+        void playTrack(result.imported[0]);
+      }
+      setScanStatusText(
+        `+${result.imported.length} ${t.library.foundTracks}`
+      );
+      window.setTimeout(() => setScanStatusText(null), 4000);
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const handleRescan = async () => {
+    setIsScanning(true);
+    const loaded = await loadLocalTracks();
+    setLocalTracks(loaded);
+    setIsScanning(false);
+    setScanStatusText(`${loaded.length + BUILT_IN_STUDIO_TRACKS.length} ${t.library.foundTracks}`);
+    window.setTimeout(() => setScanStatusText(null), 3000);
+  };
+
   const handleToggleFavorite = (id: string) => {
-    setFavoriteIds((prev) => {
-      const exists = prev.includes(id);
-      const next = exists ? prev.filter((item) => item !== id) : [...prev, id];
-      saveFavoriteIds(next);
+    setFavorites((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      saveFavorites(next);
       return next;
     });
   };
 
-  const handleImportFiles = async (files: FileList) => {
-    const imported: Track[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      if (!file.type.startsWith('audio/') && !/\.(mp3|wav|ogg|m4a|flac|aac|webm)$/i.test(file.name)) {
-        continue;
-      }
-      const dur = await probeAudioDuration(file);
-      const cover = FALLBACK_COVERS[(localTracks.length + i) % FALLBACK_COVERS.length];
-      const saved = await saveLocalTrack(file, dur, cover);
-      imported.push(saved);
-    }
-    if (imported.length > 0) {
-      setLocalTracks((prev) => [...imported, ...prev]);
-      void playTrackById(imported[0]);
-      setActiveTab('player');
-    }
-  };
-
   const handleDeleteLocalTrack = async (id: string) => {
     await deleteLocalTrack(id);
-    setLocalTracks((prev) => prev.filter((t) => t.id !== id));
+    setLocalTracks((prev) => prev.filter((tr) => tr.id !== id));
     if (currentTrackId === id) {
-      void playTrackById(BUILT_IN_PHONK_TRACKS[0]);
+      void playTrack(BUILT_IN_STUDIO_TRACKS[0]);
     }
   };
 
-  const handleSelectPreset = (presetId: FxPresetId) => {
-    setFx({
-      preset: presetId,
-      ...FX_PRESETS[presetId].state,
+  const handleUpdateTrackMeta = async (
+    id: string,
+    patch: { title: string; artist: string; album: string; genre: string; coverUrl?: string }
+  ) => {
+    if (id.startsWith('local-')) {
+      await updateLocalTrackRecord(id, {
+        title: patch.title,
+        artist: patch.artist,
+        album: patch.album,
+        genre: patch.genre,
+        customCoverDataUrl: patch.coverUrl,
+      });
+    }
+    setMetaOverrides((prev) => {
+      const next = { ...prev, [id]: { ...(prev[id] || {}), ...patch } };
+      saveTrackMetaOverrides(next);
+      return next;
     });
   };
 
-  const handleUpdateFx = (partial: Partial<AudioFxState>) => {
-    setFx((prev) => ({ ...prev, ...partial }));
+  const handleSaveLyrics = async (trackId: string, lyrics: string) => {
+    if (trackId.startsWith('local-')) {
+      await updateLocalTrackRecord(trackId, { lyrics });
+    }
+    setMetaOverrides((prev) => {
+      const next = { ...prev, [trackId]: { ...(prev[trackId] || {}), lyrics } };
+      saveTrackMetaOverrides(next);
+      return next;
+    });
   };
 
-  const handleUpdateEq = (band: keyof EqBands, value: number) => {
-    setFx((prev) => ({
-      ...prev,
-      eq: {
-        ...prev.eq,
-        [band]: value,
-      },
-    }));
+  // Playlist CRUD
+  const handleCreatePlaylist = (name: string) => {
+    const newPl: Playlist = {
+      id: `pl-${Date.now()}`,
+      name,
+      trackIds: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const next = [newPl, ...playlists];
+    setPlaylists(next);
+    savePlaylists(next);
   };
 
-  const getFrequencyData = useCallback((out: Uint8Array<ArrayBuffer>) => {
-    return engineRef.current?.getFrequencyData(out) ?? false;
-  }, []);
-
-  const cycleRepeat = () => {
-    setRepeatMode((prev) => (prev === 'all' ? 'one' : prev === 'one' ? 'off' : 'all'));
+  const handleRenamePlaylist = (id: string, name: string) => {
+    const next = playlists.map((p) =>
+      p.id === id ? { ...p, name, updatedAt: Date.now() } : p
+    );
+    setPlaylists(next);
+    savePlaylists(next);
   };
 
-  const handleDesktopNav = (tab: AppTab) => {
-    setActiveTab(tab);
-    if (tab !== 'player') {
-      setDesktopRightTab(tab);
+  const handleDeletePlaylist = (id: string) => {
+    const target = playlists.find((p) => p.id === id);
+    const next = playlists.filter((p) => p.id !== id);
+    setPlaylists(next);
+    savePlaylists(next);
+    if (target) {
+      const nextDel = [{ ...target, deletedAt: Date.now() }, ...deletedPlaylists];
+      setDeletedPlaylists(nextDel);
+      saveDeletedPlaylists(nextDel);
     }
   };
 
+  const handleRestorePlaylist = (id: string) => {
+    const target = deletedPlaylists.find((p) => p.id === id);
+    const nextDel = deletedPlaylists.filter((p) => p.id !== id);
+    setDeletedPlaylists(nextDel);
+    saveDeletedPlaylists(nextDel);
+    if (target) {
+      const { deletedAt: _d, ...restored } = target;
+      const next = [restored, ...playlists];
+      setPlaylists(next);
+      savePlaylists(next);
+    }
+  };
+
+  const handleAddToPlaylist = (playlistId: string, trackIds: string[]) => {
+    const next = playlists.map((p) => {
+      if (p.id !== playlistId) return p;
+      const merged = Array.from(new Set([...p.trackIds, ...trackIds]));
+      return { ...p, trackIds: merged, updatedAt: Date.now() };
+    });
+    setPlaylists(next);
+    savePlaylists(next);
+  };
+
+  const handleRemoveFromPlaylist = (playlistId: string, trackId: string) => {
+    const next = playlists.map((p) =>
+      p.id === playlistId
+        ? { ...p, trackIds: p.trackIds.filter((id) => id !== trackId), updatedAt: Date.now() }
+        : p
+    );
+    setPlaylists(next);
+    savePlaylists(next);
+  };
+
+  const handleReorderPlaylist = (playlistId: string, idx: number, dir: 'up' | 'down') => {
+    const next = playlists.map((p) => {
+      if (p.id !== playlistId) return p;
+      const arr = [...p.trackIds];
+      const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= arr.length) return p;
+      [arr[idx], arr[targetIdx]] = [arr[targetIdx], arr[idx]];
+      return { ...p, trackIds: arr, updatedAt: Date.now() };
+    });
+    setPlaylists(next);
+    savePlaylists(next);
+  };
+
+  // Backup Export / Import
+  const handleExportBackup = () => {
+    const json = exportFullBackupJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `void-music-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBackup = (jsonText: string) => {
+    if (importFullBackupJson(jsonText)) {
+      setPlaylists(loadPlaylists());
+      setFavorites(loadFavorites());
+      setAudioSettings(loadAudioSettings());
+      setCustomPresets(loadCustomPresets());
+      setAppSettings(loadAppSettings());
+    }
+  };
+
+  const getFrequencyData = useCallback(
+    (out: Uint8Array<ArrayBuffer>) => engineRef.current?.getFrequencyData(out) ?? false,
+    []
+  );
+  const getTimeDomainData = useCallback(
+    (out: Uint8Array<ArrayBuffer>) => engineRef.current?.getTimeDomainData(out) ?? false,
+    []
+  );
+
+  const navItems: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'home', label: t.nav.home, icon: Home },
+    { id: 'library', label: t.nav.library, icon: Library },
+    { id: 'playlists', label: t.nav.playlists, icon: ListMusic },
+    { id: 'search', label: t.nav.search, icon: Search },
+    { id: 'settings', label: t.nav.settings, icon: Settings },
+  ];
+
+  const gradientStyle = themeConfig.useGradientBg
+    ? {
+        backgroundImage: `radial-gradient(circle at 12% 0%, ${hexToRgba(activeTheme.accent, 0.14)}, transparent 42%), radial-gradient(circle at 90% 100%, ${hexToRgba(activeTheme.accent2, 0.1)}, transparent 42%)`,
+      }
+    : undefined;
+
   return (
-    <div className="min-h-screen bg-[#0B0B0D] text-zinc-100 flex flex-col">
+    <div
+      className="min-h-screen flex flex-col"
+      style={{
+        backgroundColor: activeTheme.bg,
+        color: activeTheme.text,
+        ...gradientStyle,
+      }}
+    >
       <OfflineIndicator />
 
-      {/* Hidden global file picker for Top Bar CTA */}
+      {/* Hidden File & Folder Scanners */}
       <input
-        ref={headerFileInputRef}
+        ref={filePickerRef}
         type="file"
         accept="audio/*"
         multiple
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            void handleImportFiles(e.target.files);
+            void handleScanFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+        className="hidden"
+      />
+      <input
+        ref={folderPickerRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleScanFiles(e.target.files);
             e.target.value = '';
           }
         }}
         className="hidden"
       />
 
-      {/* Top Bar Contract: Zone 1 (Wordmark) — Zone 2 (4 single-line links) — Zone 3 (1 primary CTA) */}
-      <header className="sticky top-0 z-30 h-14 bg-[#0B0B0D]/90 backdrop-blur-md border-b border-white/[0.08]">
+      {/* Top Bar Contract: Zone 1 (Wordmark) — Zone 2 (5 single-line nav links on desktop) — Zone 3 (1 primary CTA) */}
+      <header
+        className="sticky top-0 z-30 h-14 backdrop-blur-md border-b"
+        style={{
+          backgroundColor: hexToRgba(activeTheme.bg, 0.88),
+          borderColor: 'var(--void-border)',
+        }}
+      >
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
           <a
-            href="#top"
+            href="#home"
             onClick={(e) => {
               e.preventDefault();
-              setActiveTab('player');
+              setActiveTab('home');
             }}
-            className="font-display text-xl font-bold tracking-wider text-white whitespace-nowrap shrink-0"
+            className="font-display text-xl font-bold tracking-wider whitespace-nowrap shrink-0"
+            style={{ color: activeTheme.text }}
           >
-            PHONKFLOW
+            VOID MUSIC
           </a>
 
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-zinc-400">
-            <button
-              type="button"
-              onClick={() => handleDesktopNav('player')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
-                activeTab === 'player' ? 'text-white underline underline-offset-8 decoration-rose-600' : ''
-              }`}
-            >
-              المشغل
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDesktopNav('library')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
-                desktopRightTab === 'library' ? 'text-white underline underline-offset-8 decoration-rose-600' : ''
-              }`}
-            >
-              المكتبة
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDesktopNav('fx')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
-                desktopRightTab === 'fx' ? 'text-white underline underline-offset-8 decoration-rose-600' : ''
-              }`}
-            >
-              المؤثرات
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDesktopNav('build')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
-                desktopRightTab === 'build' ? 'text-white underline underline-offset-8 decoration-rose-600' : ''
-              }`}
-            >
-              بناء GitHub
-            </button>
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className="min-h-[44px] whitespace-nowrap shrink-0 transition-colors"
+                  style={{
+                    color: active ? activeTheme.text : activeTheme.muted,
+                    textDecoration: active ? 'underline' : 'none',
+                    textUnderlineOffset: '8px',
+                    textDecorationColor: activeTheme.accent,
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </nav>
 
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => headerFileInputRef.current?.click()}
-              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-500 px-3.5 py-2 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+              onClick={() => filePickerRef.current?.click()}
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+              style={{ backgroundColor: activeTheme.accent }}
             >
-              <FolderPlus className="w-4 h-4 shrink-0" />
-              <span>استيراد صوت</span>
+              <FolderSearch className="w-4 h-4 shrink-0" />
+              <span>{t.library.addAudioFiles}</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main id="top" className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-10">
-        {/* Mobile PWA Install Prompt Banner (only renders if installable or iOS Safari) */}
-        <div className="mb-4 lg:hidden flex justify-end empty:hidden">
-          <PWAInstallButton compact />
-        </div>
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-36 lg:pb-24">
+        {activeTab === 'home' && (
+          <HomeView
+            tracks={tracks}
+            playlists={playlists}
+            currentTrack={currentTrack}
+            isPlaying={isPlaying}
+            onPlayTrack={(tr) => void playTrack(tr)}
+            onTogglePlay={() => void handleTogglePlay()}
+            onOpenFullPlayer={() => setFullPlayerOpen(true)}
+            onScanFolder={() => folderPickerRef.current?.click()}
+            onImportFiles={() => filePickerRef.current?.click()}
+            onOpenPlaylist={(plId) => {
+              setActivePlaylistId(plId);
+              setActiveTab('playlists');
+            }}
+            onOpenLibrarySubTab={(sub, filter) => {
+              setLibrarySubTab(sub);
+              setLibraryGroupFilter(filter ?? null);
+              setActiveTab('library');
+            }}
+          />
+        )}
 
-        {/* Desktop 2-Column Studio Grid / Mobile Single-Tab View */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Player Deck: Always visible on desktop, active tab on mobile */}
-          <div className={`lg:col-span-5 ${activeTab === 'player' ? 'block' : 'hidden lg:block'}`}>
-            <PlayerView
-              track={currentTrack}
-              isPlaying={isPlaying}
-              currentTime={currentTime}
-              duration={duration}
-              volume={volume}
-              isShuffle={isShuffle}
-              repeatMode={repeatMode}
-              fx={fx}
-              getFrequencyData={getFrequencyData}
-              onTogglePlay={() => void handleTogglePlay()}
-              onPrev={handlePrev}
-              onNext={handleNext}
-              onSeek={(sec) => {
-                engineRef.current?.seek(sec);
-                setCurrentTime(sec);
-              }}
-              onVolumeChange={setVolume}
-              onToggleShuffle={() => setIsShuffle((s) => !s)}
-              onCycleRepeat={cycleRepeat}
-              onToggleFavorite={handleToggleFavorite}
-              onSelectPreset={handleSelectPreset}
-              onOpenFxTab={() => setActiveTab('fx')}
-            />
-          </div>
+        {activeTab === 'library' && (
+          <LibraryView
+            tracks={tracks}
+            playlists={playlists}
+            currentTrackId={currentTrack.id}
+            isPlaying={isPlaying}
+            isScanning={isScanning}
+            scanStatusText={scanStatusText}
+            subTab={librarySubTab}
+            activeGroupFilter={libraryGroupFilter}
+            sortBy={appSettings.librarySortBy}
+            sortAsc={appSettings.librarySortAsc}
+            onChangeSubTab={(tab, filter) => {
+              setLibrarySubTab(tab);
+              setLibraryGroupFilter(filter ?? null);
+            }}
+            onChangeSort={(sortBy: LibrarySortBy) =>
+              setAppSettings((prev) => ({
+                ...prev,
+                librarySortBy: sortBy,
+                librarySortAsc: prev.librarySortBy === sortBy ? !prev.librarySortAsc : true,
+              }))
+            }
+            onPlayTrack={(tr) => void playTrack(tr)}
+            onToggleFavorite={handleToggleFavorite}
+            onAddToQueue={(ids) => setQueueIds((prev) => [...prev, ...ids])}
+            onAddToPlaylist={handleAddToPlaylist}
+            onDeleteLocalTrack={(id) => void handleDeleteLocalTrack(id)}
+            onUpdateTrackMeta={(id, patch) => void handleUpdateTrackMeta(id, patch)}
+            onScanFolder={() => folderPickerRef.current?.click()}
+            onImportFiles={() => filePickerRef.current?.click()}
+            onRescan={() => void handleRescan()}
+          />
+        )}
 
-          {/* Right Workspace Panel on Desktop / Dedicated Tabs on Mobile */}
-          <div className="lg:col-span-7 flex flex-col gap-5">
-            {/* Desktop Right Panel Switcher */}
-            <div className="hidden lg:flex items-center justify-between gap-4">
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141418] border border-white/[0.08]">
-                <button
-                  type="button"
-                  onClick={() => setDesktopRightTab('library')}
-                  className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    desktopRightTab === 'library'
-                      ? 'bg-rose-600 text-white'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  المكتبة والمسارات
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDesktopRightTab('fx')}
-                  className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    desktopRightTab === 'fx'
-                      ? 'bg-rose-600 text-white'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  المؤثرات والمعادل EQ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDesktopRightTab('build')}
-                  className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    desktopRightTab === 'build'
-                      ? 'bg-rose-600 text-white'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  ملفات GitHub و APK
-                </button>
-              </div>
-              <PWAInstallButton compact />
-            </div>
+        {activeTab === 'playlists' && (
+          <PlaylistsView
+            tracks={tracks}
+            playlists={playlists}
+            deletedPlaylists={deletedPlaylists}
+            activePlaylistId={activePlaylistId}
+            onSelectPlaylist={setActivePlaylistId}
+            onCreatePlaylist={handleCreatePlaylist}
+            onRenamePlaylist={handleRenamePlaylist}
+            onDeletePlaylist={handleDeletePlaylist}
+            onRestorePlaylist={handleRestorePlaylist}
+            onRemoveTrackFromPlaylist={handleRemoveFromPlaylist}
+            onReorderPlaylistTrack={handleReorderPlaylist}
+            onPlayPlaylist={(list) => {
+              if (list.length === 0) return;
+              setQueueIds(list.map((tr) => tr.id));
+              void playTrack(list[0]);
+            }}
+            onPlayTrack={(tr) => void playTrack(tr)}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+          />
+        )}
 
-            {/* Library */}
-            <div
-              className={`${
-                activeTab === 'library' ? 'block' : 'hidden'
-              } ${desktopRightTab === 'library' ? 'lg:block' : 'lg:hidden'}`}
-            >
-              <LibraryView
-                tracks={tracks}
-                currentTrackId={currentTrack.id}
-                isPlaying={isPlaying}
-                onSelectTrack={(t) => {
-                  void playTrackById(t);
-                  setActiveTab('player');
-                }}
-                onToggleFavorite={handleToggleFavorite}
-                onImportFiles={handleImportFiles}
-                onDeleteLocalTrack={handleDeleteLocalTrack}
-              />
-            </div>
+        {activeTab === 'search' && (
+          <SearchView
+            tracks={tracks}
+            playlists={playlists}
+            searchHistory={searchHistory}
+            onSaveSearchTerm={(term) => {
+              const next = [term, ...searchHistory.filter((h) => h !== term)].slice(0, 10);
+              setSearchHistory(next);
+              saveSearchHistory(next);
+            }}
+            onClearSearchHistory={() => {
+              setSearchHistory([]);
+              saveSearchHistory([]);
+            }}
+            onPlayTrack={(tr) => void playTrack(tr)}
+            onOpenPlaylist={(plId) => {
+              setActivePlaylistId(plId);
+              setActiveTab('playlists');
+            }}
+            onOpenLibraryGroup={(tab, group) => {
+              setLibrarySubTab(tab);
+              setLibraryGroupFilter(group);
+              setActiveTab('library');
+            }}
+          />
+        )}
 
-            {/* FX & EQ Studio */}
-            <div
-              className={`${
-                activeTab === 'fx' ? 'block' : 'hidden'
-              } ${desktopRightTab === 'fx' ? 'lg:block' : 'lg:hidden'}`}
-            >
-              <FxStudioView
-                fx={fx}
-                onSelectPreset={handleSelectPreset}
-                onUpdateFx={handleUpdateFx}
-                onUpdateEq={handleUpdateEq}
-                onReset={() => setFx(DEFAULT_FX_STATE)}
-              />
-            </div>
-
-            {/* GitHub Build & Phone Guide */}
-            <div
-              className={`${
-                activeTab === 'build' ? 'block' : 'hidden'
-              } ${desktopRightTab === 'build' ? 'lg:block' : 'lg:hidden'}`}
-            >
-              <BuildGuideView />
-            </div>
-          </div>
-        </div>
+        {activeTab === 'settings' && (
+          <SettingsView
+            tracks={tracks}
+            appSettings={appSettings}
+            onUpdateAppSettings={(patch) =>
+              setAppSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onOpenEqualizer={() => setEqualizerOpen(true)}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+          />
+        )}
       </main>
 
-      {/* Fixed Bottom Tab Bar for Mobile Thumb-Zone Ergonomics (56px height) */}
-      <nav
-        aria-label="التنقل الرئيسي"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-[#0B0B0D]/95 backdrop-blur-md border-t border-white/[0.08]"
+      {/* Persistent Mini-Player (Docked above bottom nav on mobile, bottom bar on desktop) */}
+      <div
+        className="fixed bottom-14 lg:bottom-0 left-0 right-0 z-30 border-t backdrop-blur-md"
+        style={{
+          backgroundColor: hexToRgba(activeTheme.surface, 0.94),
+          borderColor: 'var(--void-border)',
+        }}
       >
-        <div className="grid grid-cols-4 h-full">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => setActiveTab('player')}
-            className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-              activeTab === 'player' ? 'text-rose-500' : 'text-zinc-400 hover:text-zinc-200'
-            }`}
+            onClick={() => setFullPlayerOpen(true)}
+            className="flex-1 flex items-center gap-3 min-w-0 text-start"
           >
-            <Disc3 className="w-5 h-5" />
-            <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">المشغل</span>
+            <img
+              src={currentTrack.coverUrl}
+              alt={currentTrack.title}
+              referrerPolicy="no-referrer"
+              className={`w-11 h-11 rounded-xl object-cover shrink-0 ${
+                isPlaying && appSettings.playerLayout === 'vinyl' ? 'rounded-full animate-vinyl-spin' : ''
+              }`}
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold truncate" style={{ color: activeTheme.text }}>
+                {currentTrack.title}
+              </p>
+              <p className="text-xs truncate" style={{ color: activeTheme.muted }}>
+                {currentTrack.artist}
+              </p>
+            </div>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('library')}
-            className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-              activeTab === 'library' ? 'text-rose-500' : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <ListMusic className="w-5 h-5" />
-            <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">المكتبة</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0" dir="ltr">
+            <button
+              type="button"
+              onClick={() => setEqualizerOpen(true)}
+              aria-label={t.player.equalizer}
+              className="hidden sm:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl"
+              style={{ color: activeTheme.muted }}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('fx')}
-            className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-              activeTab === 'fx' ? 'text-rose-500' : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <SlidersHorizontal className="w-5 h-5" />
-            <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">المؤثرات</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setFullPlayerOpen(true)}
+              aria-label={t.player.nowPlaying}
+              className="hidden sm:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl"
+              style={{ color: activeTheme.muted }}
+            >
+              <Disc3 className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('build')}
-            className={`flex flex-col items-center justify-center min-h-[44px] transition-colors ${
-              activeTab === 'build' ? 'text-rose-500' : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <GitBranch className="w-5 h-5" />
-            <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">GitHub</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => void handleTogglePlay()}
+              aria-label={isPlaying ? t.common.pause : t.common.play}
+              className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-white"
+              style={{ backgroundColor: activeTheme.accent }}
+            >
+              {isPlaying ? (
+                <Pause className="w-5 h-5 fill-current" />
+              ) : (
+                <Play className="w-5 h-5 fill-current translate-x-0.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleNext}
+              aria-label="Next"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl"
+              style={{ color: activeTheme.text }}
+            >
+              <SkipForward className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 5-Tab Bottom Navigation Bar on Mobile */}
+      <nav
+        aria-label="Navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 border-t backdrop-blur-md"
+        style={{
+          backgroundColor: hexToRgba(activeTheme.bg, 0.96),
+          borderColor: 'var(--void-border)',
+        }}
+      >
+        <div className="grid grid-cols-5 h-full">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className="flex flex-col items-center justify-center min-h-[44px] transition-colors"
+                style={{ color: active ? activeTheme.accent : activeTheme.muted }}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] font-medium mt-0.5 truncate max-w-full px-1">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </nav>
+
+      {/* Full-Screen 5-Layout Player Modal */}
+      <FullPlayerModal
+        open={fullPlayerOpen}
+        track={currentTrack}
+        queueTracks={queueTracks}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        volume={volume}
+        isShuffle={isShuffle}
+        repeatMode={repeatMode}
+        layout={appSettings.playerLayout}
+        visualizerConfig={appSettings.visualizer}
+        audioSettings={audioSettings}
+        sleepSecondsLeft={sleepSecondsLeft}
+        sleepEndOfTrack={sleepEndOfTrack}
+        getFrequencyData={getFrequencyData}
+        getTimeDomainData={getTimeDomainData}
+        onClose={() => setFullPlayerOpen(false)}
+        onChangeLayout={(layout: PlayerLayoutId) =>
+          setAppSettings((prev) => ({ ...prev, playerLayout: layout }))
+        }
+        onTogglePlay={() => void handleTogglePlay()}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onSeek={(sec) => {
+          engineRef.current?.seek(sec);
+          setCurrentTime(sec);
+        }}
+        onVolumeChange={setVolume}
+        onToggleShuffle={() => setIsShuffle((s) => !s)}
+        onCycleRepeat={() =>
+          setRepeatMode((prev) => (prev === 'all' ? 'one' : prev === 'one' ? 'off' : 'all'))
+        }
+        onToggleFavorite={handleToggleFavorite}
+        onOpenEqualizer={() => setEqualizerOpen(true)}
+        onSaveLyrics={(id, lyr) => void handleSaveLyrics(id, lyr)}
+        onPlayQueueIndex={(idx) => {
+          const target = queueTracks[idx];
+          if (target) void playTrack(target);
+        }}
+        onRemoveFromQueue={(idx) =>
+          setQueueIds((prev) => prev.filter((_, i) => i !== idx))
+        }
+        onClearQueue={() => setQueueIds([])}
+        onSetSleepTimer={(mins, eot) => {
+          setSleepEndOfTrack(!!eot);
+          setSleepSecondsLeft(mins !== null ? mins * 60 : null);
+        }}
+        onSpeedChange={(spd) =>
+          setAudioSettings((prev) => ({ ...prev, speed: spd }))
+        }
+      />
+
+      {/* Professional 10-Band Equalizer & DSP Studio Modal */}
+      <EqualizerModal
+        open={equalizerOpen}
+        audioSettings={audioSettings}
+        customPresets={customPresets}
+        onClose={() => setEqualizerOpen(false)}
+        onUpdateAudio={(patch) =>
+          setAudioSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onSelectPreset={(preset) =>
+          setAudioSettings((prev) => ({
+            ...prev,
+            activePresetId: preset.id,
+            eqBands: [...preset.bands],
+            bassBoost: preset.bassBoost,
+            virtualizer: preset.virtualizer,
+            reverbMix: preset.reverb,
+            saturation: preset.saturation,
+          }))
+        }
+        onSaveCustomPreset={(name) => {
+          const newPreset: EqualizerPreset = {
+            id: `custom-${Date.now()}`,
+            name,
+            isCustom: true,
+            bands: [...audioSettings.eqBands],
+            bassBoost: audioSettings.bassBoost,
+            virtualizer: audioSettings.virtualizer,
+            reverb: audioSettings.reverbMix,
+            saturation: audioSettings.saturation,
+          };
+          const next = [...customPresets, newPreset];
+          setCustomPresets(next);
+          saveCustomPresets(next);
+          setAudioSettings((prev) => ({ ...prev, activePresetId: newPreset.id }));
+        }}
+        onDeleteCustomPreset={(id) => {
+          const next = customPresets.filter((p) => p.id !== id);
+          setCustomPresets(next);
+          saveCustomPresets(next);
+        }}
+      />
     </div>
   );
 }

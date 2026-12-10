@@ -1,6 +1,6 @@
 {
-  "name": "PHONKFLOW",
-  "description": "Mobile-first Phonk music player and offline Web Audio FX studio with GitHub Actions web and Android APK build workflows.",
+  "name": "VOID MUSIC",
+  "description": "VOID MUSIC — Premium offline Phonk & electronic music player with 10-band EQ, 8 themes, 5 player layouts, LRC lyrics, multi-language support, and GitHub Actions Android APK build.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
